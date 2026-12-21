@@ -306,7 +306,7 @@ h3{font-family:var(--hd);font-weight:700;font-size:20px;margin:18px 0 0}
     <label for="keyIn">คีย์ AI (สำหรับดูรูปอาหาร)</label>
     <input id="keyIn" type="password" autocomplete="off" placeholder="วางคีย์ที่ได้จาก Google AI Studio">
     <p class="mut">ขอคีย์ฟรีได้ที่ aistudio.google.com/apikey คีย์เก็บไว้ในเครื่องนี้เท่านั้น</p>
-    <div class="row" style="margin-top:6px"><button id="keyTest">🔍 ทดสอบคีย์</button></div><p class="mut" id="keyRes" style="word-break:break-word"></p><p class="mut">แอปเวอร์ชัน 4</p>
+    <div class="row" style="margin-top:6px"><button id="keyTest">🔍 ทดสอบคีย์</button></div><p class="mut" id="keyRes" style="word-break:break-word"></p><p class="mut">แอปเวอร์ชัน 5</p>
     <label>ข้อมูลของเรา</label>
     <p class="mut" style="margin-top:0">ข้อมูลทั้งหมดอยู่ในมือถือเครื่องนี้ สำรองไว้บ้างนะ เผื่อเปลี่ยนเครื่อง</p>
     <div class="row" style="margin-top:6px"><button id="bkOut">💾 สำรองข้อมูล</button><label class="bkl"><input type="file" id="bkIn" accept="application/json,.json" hidden>📂 กู้ข้อมูล</label></div>
@@ -410,7 +410,7 @@ function put(){cache()}
 const getKey=()=>{try{return localStorage.getItem('hiwpa.key')||''}catch(e){return ''}};
 const b64=blob=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(String(f.result).split(',')[1]);f.readAsDataURL(blob)});
 async function gcall(model,body,key,auth){
-  const ac=new AbortController(),t=setTimeout(()=>ac.abort(),30000);
+  const ac=new AbortController(),t=setTimeout(()=>ac.abort(),20000);
   try{
     const h={'Content-Type':'application/json'};if(auth==='header')h['x-goog-api-key']=key;if(auth==='bearer')h['Authorization']='Bearer '+key;
     const url=`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`+(auth==='query'?'?key='+encodeURIComponent(key):'');
@@ -420,24 +420,29 @@ async function gcall(model,body,key,auth){
   }catch(e){return {status:e.name==='AbortError'?'timeout':'net',ok:false,j:{},msg:String(e.message||e)}}
   finally{clearTimeout(t)}
 }
-let goodWay=null;try{goodWay=JSON.parse(localStorage.getItem('hiwpa.way')||'null')}catch(e){}
+let goodWay=null;try{goodWay=JSON.parse(localStorage.getItem('hiwpa.way2')||'null')}catch(e){}
 function parseOut(j){const t=j?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||'').join('')||'';const a=t.indexOf('{'),b=t.lastIndexOf('}');return JSON.parse(a>=0&&b>a?t.slice(a,b+1):t)}
 async function gemini(prompt,blob){
   const key=getKey();if(!key)throw {code:'no_key'};
   const parts=[{text:prompt}];if(blob)parts.push({inlineData:{mimeType:'image/jpeg',data:await b64(blob)}});
-  const cfgs={think0:{responseMimeType:'application/json',thinkingConfig:{thinkingBudget:0}},json:{responseMimeType:'application/json'},plain:{}};
+  const cfgs={think0:{responseMimeType:'application/json',thinkingConfig:{thinkingBudget:0}},low:{responseMimeType:'application/json',thinkingConfig:{thinkingLevel:'low'}},json:{responseMimeType:'application/json'}};
   let ways=[];
-  for(const m of ['gemini-flash-latest','gemini-2.5-flash'])for(const c of ['think0','json','plain'])for(const a of ['header','query','bearer'])ways.push({m,c,a});
+  for(const m of ['gemini-2.5-flash','gemini-2.5-flash-lite','gemini-flash-lite-latest','gemini-flash-latest'])for(const c of ['think0','low','json'])ways.push({m,c,a:'header'});
   if(goodWay)ways=[goodWay,...ways.filter(w=>!(w.m===goodWay.m&&w.c===goodWay.c&&w.a===goodWay.a))];
-  const errs=[];let tries=0;
+  const errs=[],t0=Date.now(),skip=new Set();let auth='header';
   for(const w of ways){
-    if(++tries>10)break;
-    const r=await gcall(w.m,{contents:[{parts}],generationConfig:cfgs[w.c]},key,w.a);
-    if(r.ok){try{const v=parseOut(r.j);goodWay=w;try{localStorage.setItem('hiwpa.way',JSON.stringify(w))}catch(e){}return v}catch(e){errs.push('อ่านคำตอบไม่ออก');continue}}
+    if(skip.has(w.m))continue;
+    if(Date.now()-t0>70000){errs.push('รอนานเกินไป');break}
+    let r=await gcall(w.m,{contents:[{parts}],generationConfig:cfgs[w.c]},key,w.a==='header'?auth:w.a);
+    if(!r.ok&&(r.status===401||r.status===403||(r.status===400&&/api key|credential|auth/i.test(r.msg)))&&auth==='header'){
+      for(const a of ['query','bearer']){const r2=await gcall(w.m,{contents:[{parts}],generationConfig:cfgs[w.c]},key,a);if(r2.ok||!(r2.status===401||r2.status===403||r2.status===400)){auth=a;r=r2;break}r=r2}
+    }
+    if(r.ok){try{const v=parseOut(r.j);goodWay={...w,a:auth};try{localStorage.setItem('hiwpa.way2',JSON.stringify(goodWay))}catch(e){}return v}catch(e){errs.push(w.m+': อ่านคำตอบไม่ออก');continue}}
     if(r.status===429)throw {code:'rate_limited',msg:r.msg};
-    if(r.status==='timeout')throw {code:'timeout',msg:'AI ตอบช้าเกิน 30 วิ'};
     if(r.status==='net')throw {code:'http',msg:'เน็ตหลุด หรือเชื่อมต่อ AI ไม่ได้'};
-    errs.push(`${w.m.replace('gemini-','')}/${w.c}/${w.a}: ${r.status} ${r.msg}`.slice(0,90));
+    if(r.status===401||r.status===403)throw {code:'bad_key',msg:r.msg};
+    if(r.status===404||r.status==='timeout'||r.status>=500)skip.add(w.m);
+    errs.push(`${w.m.replace('gemini-','')}/${w.c}: ${r.status} ${r.msg}`.slice(0,90));
   }
   throw {code:'http',msg:errs.slice(-3).join(' | ')};
 }
