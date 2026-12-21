@@ -306,7 +306,7 @@ h3{font-family:var(--hd);font-weight:700;font-size:20px;margin:18px 0 0}
     <label for="keyIn">คีย์ AI (สำหรับดูรูปอาหาร)</label>
     <input id="keyIn" type="password" autocomplete="off" placeholder="วางคีย์ที่ได้จาก Google AI Studio">
     <p class="mut">ขอคีย์ฟรีได้ที่ aistudio.google.com/apikey คีย์เก็บไว้ในเครื่องนี้เท่านั้น</p>
-    <div class="row" style="margin-top:6px"><button id="keyTest">🔍 ทดสอบคีย์</button></div><p class="mut" id="keyRes" style="word-break:break-word"></p><p class="mut">แอปเวอร์ชัน 3</p>
+    <div class="row" style="margin-top:6px"><button id="keyTest">🔍 ทดสอบคีย์</button></div><p class="mut" id="keyRes" style="word-break:break-word"></p><p class="mut">แอปเวอร์ชัน 4</p>
     <label>ข้อมูลของเรา</label>
     <p class="mut" style="margin-top:0">ข้อมูลทั้งหมดอยู่ในมือถือเครื่องนี้ สำรองไว้บ้างนะ เผื่อเปลี่ยนเครื่อง</p>
     <div class="row" style="margin-top:6px"><button id="bkOut">💾 สำรองข้อมูล</button><label class="bkl"><input type="file" id="bkIn" accept="application/json,.json" hidden>📂 กู้ข้อมูล</label></div>
@@ -409,32 +409,37 @@ const assets={async upload(blob){const id='p'+Date.now()+Math.random().toString(
 function put(){cache()}
 const getKey=()=>{try{return localStorage.getItem('hiwpa.key')||''}catch(e){return ''}};
 const b64=blob=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(String(f.result).split(',')[1]);f.readAsDataURL(blob)});
-async function gcall(model,body,key,useQuery){
+async function gcall(model,body,key,auth){
   const ac=new AbortController(),t=setTimeout(()=>ac.abort(),30000);
   try{
-    const url=`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`+(useQuery?'?key='+encodeURIComponent(key):'');
-    const r=await fetch(url,{method:'POST',headers:useQuery?{'Content-Type':'application/json'}:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body),signal:ac.signal});
+    const h={'Content-Type':'application/json'};if(auth==='header')h['x-goog-api-key']=key;if(auth==='bearer')h['Authorization']='Bearer '+key;
+    const url=`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`+(auth==='query'?'?key='+encodeURIComponent(key):'');
+    const r=await fetch(url,{method:'POST',headers:h,body:JSON.stringify(body),signal:ac.signal});
     const j=await r.json().catch(()=>({}));
     return {status:r.status,ok:r.ok,j,msg:j?.error?.message||''};
   }catch(e){return {status:e.name==='AbortError'?'timeout':'net',ok:false,j:{},msg:String(e.message||e)}}
   finally{clearTimeout(t)}
 }
+let goodWay=null;try{goodWay=JSON.parse(localStorage.getItem('hiwpa.way')||'null')}catch(e){}
+function parseOut(j){const t=j?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||'').join('')||'';const a=t.indexOf('{'),b=t.lastIndexOf('}');return JSON.parse(a>=0&&b>a?t.slice(a,b+1):t)}
 async function gemini(prompt,blob){
   const key=getKey();if(!key)throw {code:'no_key'};
-  const parts=[{text:prompt}];if(blob)parts.push({inline_data:{mime_type:'image/jpeg',data:await b64(blob)}});
-  let last={code:'http',msg:''};
-  for(const m of ['gemini-flash-latest','gemini-2.5-flash','gemini-flash-lite-latest']){
-    let body={contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:.7,thinkingConfig:{thinkingBudget:0}}};
-    let r=await gcall(m,body,key,false);
-    if(!r.ok&&r.status===400&&/thinking/i.test(r.msg)){delete body.generationConfig.thinkingConfig;r=await gcall(m,body,key,false)}
-    if(!r.ok&&(r.status===401||r.status===403||(r.status===400&&/key|auth|credential/i.test(r.msg))))r=await gcall(m,body,key,true);
-    if(r.ok){const t=r.j?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||'').join('')||'';try{return JSON.parse(t.replace(/^\s*```(json)?|```\s*$/g,'').trim())}catch(e){last={code:'parse',msg:'อ่านคำตอบไม่ออก'};continue}}
+  const parts=[{text:prompt}];if(blob)parts.push({inlineData:{mimeType:'image/jpeg',data:await b64(blob)}});
+  const cfgs={think0:{responseMimeType:'application/json',thinkingConfig:{thinkingBudget:0}},json:{responseMimeType:'application/json'},plain:{}};
+  let ways=[];
+  for(const m of ['gemini-flash-latest','gemini-2.5-flash'])for(const c of ['think0','json','plain'])for(const a of ['header','query','bearer'])ways.push({m,c,a});
+  if(goodWay)ways=[goodWay,...ways.filter(w=>!(w.m===goodWay.m&&w.c===goodWay.c&&w.a===goodWay.a))];
+  const errs=[];let tries=0;
+  for(const w of ways){
+    if(++tries>10)break;
+    const r=await gcall(w.m,{contents:[{parts}],generationConfig:cfgs[w.c]},key,w.a);
+    if(r.ok){try{const v=parseOut(r.j);goodWay=w;try{localStorage.setItem('hiwpa.way',JSON.stringify(w))}catch(e){}return v}catch(e){errs.push('อ่านคำตอบไม่ออก');continue}}
     if(r.status===429)throw {code:'rate_limited',msg:r.msg};
-    if(r.status===401||r.status===403||(r.status===400&&/key|auth|credential/i.test(r.msg)))throw {code:'bad_key',msg:r.msg};
-    if(r.status==='timeout'){last={code:'timeout',msg:'AI ตอบช้าเกิน 30 วิ'};continue}
-    last={code:'http',msg:(r.status+' '+r.msg).slice(0,120)};
+    if(r.status==='timeout')throw {code:'timeout',msg:'AI ตอบช้าเกิน 30 วิ'};
+    if(r.status==='net')throw {code:'http',msg:'เน็ตหลุด หรือเชื่อมต่อ AI ไม่ได้'};
+    errs.push(`${w.m.replace('gemini-','')}/${w.c}/${w.a}: ${r.status} ${r.msg}`.slice(0,90));
   }
-  throw last;
+  throw {code:'http',msg:errs.slice(-3).join(' | ')};
 }
 function setupAi(){
   sample=getKey()?{json:(prompt,o)=>gemini(prompt,o?.images?.[0])}:null;canImg=!!sample;
@@ -858,7 +863,7 @@ $('keyIn').value=getKey();
 $('keyIn').onchange=()=>{try{localStorage.setItem('hiwpa.key',$('keyIn').value.trim())}catch(e){}setupAi();toast($('keyIn').value.trim()?'บันทึกคีย์ AI แล้ว':'ลบคีย์ AI แล้ว')};
 $('keyTest').onclick=async()=>{const v=$('keyIn').value.trim();try{localStorage.setItem('hiwpa.key',v)}catch(e){}setupAi();$('keyRes').textContent='กำลังทดสอบ…';
   try{const r=await gemini('ตอบ JSON {"ok":true} เท่านั้น');$('keyRes').textContent=r?.ok?'✅ ใช้ได้แล้ว!':'✅ ต่อได้ แต่คำตอบแปลก: '+JSON.stringify(r).slice(0,80)}
-  catch(e){$('keyRes').textContent='❌ '+String(e?.code||'')+' '+String(e?.msg||e?.message||e).slice(0,200)}};
+  catch(e){$('keyRes').textContent='❌ '+String(e?.code||'')+' '+String(e?.msg||e?.message||(e?.code==='no_key'?'ยังไม่ได้ใส่คีย์':'')).slice(0,200)}};
 $('bkOut').onclick=async()=>{
   $('bkOut').textContent='กำลังเตรียมไฟล์…';
   const photos={};const ids=Object.values(S.entries).map(e=>e.photo).filter(Boolean);
